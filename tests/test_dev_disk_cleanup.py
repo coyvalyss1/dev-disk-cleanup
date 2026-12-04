@@ -103,6 +103,21 @@ class CleanupTests(unittest.TestCase):
         for keep in ['dirty', 'envfile', 'recent', 'detached']:   # detached commit is on no branch
             self.assertTrue(wts[keep].exists(), keep)
 
+    def test_target_pass_uses_shorter_windows_only_when_below_target(self):
+        repo, wts = self.worktree_fixture()
+        three_days = time.time() - 3 * 86400
+        for p in [*wts['recent'].rglob('*'), wts['recent']]:
+            os.utime(p, (three_days, three_days), follow_symlinks=False)
+        self.config(f'WORKTREE_REPOS=("{repo}")\nTHRESHOLD_GB=0\nTARGET_FREE_GB=0\n')
+        self.run_cleanup('--force')
+        self.assertTrue(wts['recent'].exists())                  # 3 days < 7-day window
+        self.config(f'WORKTREE_REPOS=("{repo}")\nTHRESHOLD_GB=0\nTARGET_FREE_GB=100000\n')
+        out = self.run_cleanup('--force').stdout
+        self.assertIn('Target pass', out)
+        self.assertFalse(wts['recent'].exists())                 # target pass: 2-day window
+        self.assertTrue(wts['dirty'].exists())                   # safety rules unchanged
+        self.assertIn('Still below the 100000 GiB target', out)
+
     def test_backup_failure_is_not_reported_as_success(self):
         self.failing_hook()
         result = self.run_cleanup('--backup-only')

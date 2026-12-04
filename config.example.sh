@@ -37,6 +37,12 @@ WORKTREE_REPOS=(
 # commits (removing a worktree never deletes its branch).
 # WORKTREE_INCLUDE_UNMERGED=false
 
+# Free-space goal for every run. Below it after the tiers, a target pass
+# removes agent builds idle TARGET_IDLE_HOURS and worktrees idle
+# TARGET_WORKTREE_IDLE_DAYS (same safety checks), then shows a notification
+# if the goal is still missed. 0 turns it off.
+# TARGET_FREE_GB=20
+
 # Where the log goes.
 # LOG_DIR="$HOME/Library/Logs/dev-disk-cleanup"
 

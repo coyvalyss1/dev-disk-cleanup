@@ -28,6 +28,9 @@ ARCHIVE_HOOK=""                     # executable called as: backup | prune [--dr
 WORKTREE_REPOS=()                   # repos whose finished linked worktrees tier 2 may remove
 WORKTREE_IDLE_DAYS=7                # ...only when nothing in them changed for this many days
 WORKTREE_INCLUDE_UNMERGED=false     # also remove clean unmerged worktrees whose commits are on a branch
+TARGET_FREE_GB=0                    # if a run ends below this, a target pass uses shorter idle windows, then notifies
+TARGET_IDLE_HOURS=2                 # agent-build idle window in the target pass
+TARGET_WORKTREE_IDLE_DAYS=2         # worktree idle window in the target pass
 
 CONFIG_FILE="${DEV_DISK_CLEANUP_CONFIG:-$HOME/.config/dev-disk-cleanup/config.sh}"
 if [ -f "$CONFIG_FILE" ]; then
@@ -217,6 +220,7 @@ clean_stray_derived_data() {
   local tmp_root="${CLEANUP_TMP_ROOT:-/private/tmp}"
   local stale_hours=24
   $BELOW_THRESHOLD && stale_hours=12
+  [ -n "${STRAY_BUILD_HOURS:-}" ] && stale_hours=$STRAY_BUILD_HOURS
   [ -d "$tmp_root" ] || return
   while IFS= read -r -d '' intermediates; do
     local dd
@@ -649,6 +653,23 @@ if $FORCE || $BELOW_THRESHOLD; then
   # Claude project directories are live session data, not disposable cache.
   # Do not remove whole directories based on directory timestamps.
 
+fi
+
+# ── Target pass: below TARGET_FREE_GB after the tiers ────────────
+# Same safety rules as above with shorter idle windows (recent agent builds,
+# worktrees idle a couple of days). If that is still not enough, tell the
+# person instead of deleting anything riskier.
+if [ "${TARGET_FREE_GB:-0}" -gt 0 ] && [ "$(get_free_kb)" -lt $((TARGET_FREE_GB * 1024 * 1024)) ]; then
+  log "── Target pass: below ${TARGET_FREE_GB} GiB target ──"
+  STRAY_BUILD_HOURS=$TARGET_IDLE_HOURS clean_stray_derived_data
+  WORKTREE_IDLE_DAYS=$TARGET_WORKTREE_IDLE_DAYS clean_merged_worktrees
+  if ! $DRY_RUN && [ "$(get_free_kb)" -lt $((TARGET_FREE_GB * 1024 * 1024)) ]; then
+    TARGET_MISSED_GIB=$(format_kb_as_gib "$(get_free_kb)")
+    log "  Still below the ${TARGET_FREE_GB} GiB target (${TARGET_MISSED_GIB} GiB free); notifying"
+    if [ -z "${CLEANUP_TEST_ROOT:-}" ]; then
+      osascript -e "display notification \"Only ${TARGET_MISSED_GIB} GB free after cleanup (target ${TARGET_FREE_GB} GB). See ~/Library/Logs/dev-disk-cleanup.\" with title \"Disk cleanup\"" >/dev/null 2>&1 || true
+    fi
+  fi
 fi
 
 FREE_AFTER_KB=$(get_free_kb)
