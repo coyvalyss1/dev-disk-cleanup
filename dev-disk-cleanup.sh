@@ -25,6 +25,9 @@ CLEAN_DOWNLOADED_INSTALLERS=false   # delete ~/Downloads/*.dmg and *.xip in tier
 EXTRA_CACHE_TARGETS=()              # "path|label" entries cleaned in tier 1
 EXTRA_BUILD_TARGETS=()              # "path|label" entries cleaned in tier 2
 ARCHIVE_HOOK=""                     # executable called as: backup | prune [--dry-run]
+WORKTREE_REPOS=()                   # repos whose finished linked worktrees tier 2 may remove
+WORKTREE_IDLE_DAYS=7                # ...only when nothing in them changed for this many days
+WORKTREE_INCLUDE_UNMERGED=false     # also remove clean unmerged worktrees whose commits are on a branch
 
 CONFIG_FILE="${DEV_DISK_CLEANUP_CONFIG:-$HOME/.config/dev-disk-cleanup/config.sh}"
 if [ -f "$CONFIG_FILE" ]; then
@@ -231,6 +234,88 @@ clean_stray_derived_data() {
   done < <(find "$tmp_root" -maxdepth 7 -type d -path '*/Build/Intermediates.noindex' -prune -print0 2>/dev/null)
 }
 
+# Agent sessions leave one git worktree per feature, each a full checkout
+# (often 1-2 GiB of assets plus dependencies). One is removed only when
+# nothing in it can be lost: no uncommitted or untracked changes, HEAD already
+# on the remote default branch, nothing touched in WORKTREE_IDLE_DAYS, not
+# locked, no process working inside it, and every ignored file is rebuildable
+# (dependencies, build output, logs). An ignored .env, notes or eval output
+# keeps it. `git worktree remove` (never --force) re-checks cleanliness, and
+# branches are left alone. Clean but unmerged worktrees are listed for review.
+WORKTREE_REBUILDABLE_RE='^(node_modules|\.build|build|dist|out|\.firebase|\.next|coverage|test-output|__pycache__|DerivedData|project\.xcworkspace|xcuserdata|\.DS_Store|.*\.log)$'
+
+worktree_ignored_blocker() {
+  local wt="$1" entry name
+  while IFS= read -r entry; do
+    entry="${entry%/}"
+    name="${entry##*/}"
+    if ! [[ "$name" =~ $WORKTREE_REBUILDABLE_RE ]]; then
+      echo "$entry"
+      return
+    fi
+  done < <(git -C "$wt" status --porcelain --ignored 2>/dev/null | sed -n 's/^!! //p')
+}
+
+clean_merged_worktrees() {
+  [ ${#WORKTREE_REPOS[@]} -gt 0 ] || return
+  local repo wt base gitdir blocker cwds review_file size_mb removed=0 freed=0 review=0
+  review_file="$LOG_DIR/worktrees-to-review.txt"
+  cwds=$(lsof -a -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
+  $DRY_RUN || : > "$review_file"
+  for repo in "${WORKTREE_REPOS[@]}"; do
+    if ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
+      log "  Worktrees: $repo is not a git repository; skipping"
+      continue
+    fi
+    git -C "$repo" fetch --quiet origin 2>/dev/null || log "  Worktrees: could not fetch $repo; judging merges from local refs"
+    base=$(git -C "$repo" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)
+    while IFS= read -r wt; do
+      [ -d "$wt" ] || continue
+      gitdir=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null) || continue
+      [ -e "$gitdir/locked" ] && continue
+      [ -n "$(git -C "$wt" status --porcelain 2>/dev/null)" ] && continue
+      if ! git -C "$wt" merge-base --is-ancestor HEAD "$base" 2>/dev/null; then
+        # Removing a worktree keeps its branch, so committed work stays in the
+        # repo as long as some branch contains HEAD (never a bare detached one).
+        if ! $WORKTREE_INCLUDE_UNMERGED || [ -z "$(git -C "$wt" for-each-ref --contains HEAD --format='%(refname)' refs/heads refs/remotes 2>/dev/null | grep -v '/HEAD$' | head -1)" ]; then
+          review=$((review + 1))
+          $DRY_RUN || echo "$wt" >> "$review_file"
+          continue
+        fi
+      fi
+      if [ -n "$(find "$wt" \( -name node_modules -o -name .build \) -prune -o -mtime -"$WORKTREE_IDLE_DAYS" -print -quit 2>/dev/null)" ]; then
+        continue
+      fi
+      if printf '%s\n' "$cwds" | grep -qxF -e "$wt" || printf '%s\n' "$cwds" | grep -qF -e "$wt/"; then
+        log "  KEEPING worktree $wt (a process is working in it)"
+        continue
+      fi
+      blocker=$(worktree_ignored_blocker "$wt")
+      if [ -n "$blocker" ]; then
+        log "  KEEPING worktree $wt (ignored file that may matter: $blocker)"
+        continue
+      fi
+      size_mb=$(dir_size_mb "$wt")
+      if $DRY_RUN; then
+        log "  [DRY RUN] Would remove finished worktree (${size_mb} MB): $wt"
+      elif git -C "$repo" worktree remove "$wt" 2>/dev/null; then
+        log "  Removed finished worktree $wt (branch kept): ${size_mb} MB freed"
+        removed=$((removed + 1)); freed=$((freed + size_mb))
+      else
+        log "  KEEPING worktree $wt (git refused to remove it)"
+      fi
+    done < <(git -C "$repo" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | tail -n +2)
+  done
+  $DRY_RUN || log "  Worktrees: removed ${removed} (${freed} MB)"
+  if [ "$review" -gt 0 ]; then
+    if $DRY_RUN; then
+      log "  [DRY RUN] ${review} clean worktree(s) are not merged; they would be listed for review"
+    else
+      log "  Worktrees: ${review} clean but unmerged worktree(s) need a person's decision: $review_file"
+    fi
+  fi
+}
+
 # Xcode copies ~6 GiB of symbols for each iOS version a connected device has
 # run, and recreates them on the next connect. Keep the newest per device model.
 clean_superseded_device_support() {
@@ -419,6 +504,7 @@ if $FORCE || $BELOW_THRESHOLD; then
     done
   fi
   clean_configured_targets ${EXTRA_BUILD_TARGETS[@]+"${EXTRA_BUILD_TARGETS[@]}"}
+  clean_merged_worktrees
 
   STALE_DAYS=$DERIVED_DATA_STALE_DAYS
   log "  Keeping recent DerivedData per project; cleaning entries older than ${STALE_DAYS} days"

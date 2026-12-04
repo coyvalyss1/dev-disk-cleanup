@@ -25,6 +25,18 @@ EXTRA_BUILD_TARGETS=(
   # "$HOME/code/my-app/dist|my-app build output"
 )
 
+# Git repos whose finished linked worktrees tier 2 may remove: clean, already on
+# the remote default branch, untouched for WORKTREE_IDLE_DAYS, not in use, and
+# holding only rebuildable ignored files. Clean but unmerged ones are listed in
+# $LOG_DIR/worktrees-to-review.txt for you to decide.
+WORKTREE_REPOS=(
+  # "$HOME/code/my-app"
+)
+# WORKTREE_IDLE_DAYS=7
+# Also remove clean worktrees that are NOT merged, when a branch holds their
+# commits (removing a worktree never deletes its branch).
+# WORKTREE_INCLUDE_UNMERGED=false
+
 # Where the log goes.
 # LOG_DIR="$HOME/Library/Logs/dev-disk-cleanup"
 

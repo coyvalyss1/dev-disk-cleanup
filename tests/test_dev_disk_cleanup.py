@@ -46,6 +46,63 @@ class CleanupTests(unittest.TestCase):
         return subprocess.run(['/bin/bash', str(path), *args], env=self.env,
                               capture_output=True, text=True, timeout=20)
 
+    def git(self, cwd, *args):
+        subprocess.run(['git', '-C', str(cwd), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+                        '-c', 'init.defaultBranch=main', *args], check=True, capture_output=True, text=True)
+
+    def worktree_fixture(self):
+        origin = self.root / 'origin.git'
+        self.git(self.root, 'init', '--bare', str(origin))
+        repo = self.root / 'repo'
+        self.git(self.root, 'clone', str(origin), str(repo))
+        self.write('repo/.gitignore', 'node_modules/\n.env\n')
+        self.write('repo/a.txt', 'a')
+        self.git(repo, 'add', '.')
+        self.git(repo, 'commit', '-m', 'base')
+        self.git(repo, 'push', 'origin', 'HEAD:main')
+        self.git(repo, 'remote', 'set-head', 'origin', 'main')
+        wts = {}
+        for name in ['merged', 'unmerged', 'dirty', 'envfile', 'recent', 'detached']:
+            wt = self.root / f'wt-{name}'
+            if name == 'detached':
+                self.git(repo, 'worktree', 'add', '--detach', str(wt))
+            else:
+                self.git(repo, 'worktree', 'add', '-b', f'feat/{name}', str(wt))
+            wts[name] = wt
+        self.write('wt-merged/node_modules/pkg/index.js', 'x')
+        for name in ['unmerged', 'detached']:
+            self.write(f'wt-{name}/b.txt', f'work on {name}')
+            self.git(wts[name], 'add', '.')
+            self.git(wts[name], 'commit', '-m', 'work')
+        self.write('wt-dirty/a.txt', 'changed')
+        self.write('wt-envfile/.env', 'SECRET=1')
+        old = time.time() - 30 * 86400
+        for name, wt in wts.items():
+            if name == 'recent':
+                continue
+            for p in wt.rglob('*'):
+                os.utime(p, (old, old), follow_symlinks=False)
+            os.utime(wt, (old, old))
+        return repo, wts
+
+    def test_worktrees_removed_only_when_nothing_can_be_lost(self):
+        repo, wts = self.worktree_fixture()
+        self.config(f'WORKTREE_REPOS=("{repo}")\n')
+        out = self.run_cleanup('--force').stdout
+        self.assertFalse(wts['merged'].exists(), out)            # merged, idle, only node_modules ignored
+        for keep in ['unmerged', 'dirty', 'envfile', 'recent', 'detached']:
+            self.assertTrue(wts[keep].exists(), keep)
+        self.assertIn('need a person', out)
+
+        self.config(f'WORKTREE_REPOS=("{repo}")\nWORKTREE_INCLUDE_UNMERGED=true\n')
+        self.run_cleanup('--force')
+        self.assertFalse(wts['unmerged'].exists())                # its commit lives on feat/unmerged
+        branches = subprocess.run(['git', '-C', str(repo), 'branch', '--list', 'feat/unmerged'],
+                                  capture_output=True, text=True).stdout
+        self.assertIn('feat/unmerged', branches)
+        for keep in ['dirty', 'envfile', 'recent', 'detached']:   # detached commit is on no branch
+            self.assertTrue(wts[keep].exists(), keep)
+
     def test_backup_failure_is_not_reported_as_success(self):
         self.failing_hook()
         result = self.run_cleanup('--backup-only')
