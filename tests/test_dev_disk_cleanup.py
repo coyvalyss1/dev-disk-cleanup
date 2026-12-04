@@ -144,6 +144,41 @@ class CleanupTests(unittest.TestCase):
         left = sorted(p.name for p in (self.root / '.local/share/claude/versions').iterdir())
         self.assertEqual(left, ['2.1.10', '2.1.11', '2.1.12'])  # previous, current, newer download
 
+    def test_old_xcode_archives_removed_only_when_enabled(self):
+        old = self.write('Library/Developer/Xcode/Archives/2026-11-01/App 1.xcarchive/Info.plist', 'x' * 4096).parent
+        new = self.write('Library/Developer/Xcode/Archives/2026-12-04/App 2.xcarchive/Info.plist', 'x' * 4096).parent
+        ten_days = time.time() - 10 * 86400
+        for p in [old, *old.rglob('*')]:
+            os.utime(p, (ten_days, ten_days))
+        self.config('THRESHOLD_GB=0\n')
+        self.run_cleanup('--force')
+        self.assertTrue(old.exists())                         # default keeps every archive
+        self.config('THRESHOLD_GB=0\nXCODE_ARCHIVE_STALE_DAYS=2\n')
+        self.run_cleanup('--force')
+        self.assertFalse(old.exists())
+        self.assertFalse(old.parent.exists())                 # emptied date folder removed
+        self.assertTrue(new.exists())
+
+    def test_simulators_judged_by_folder_activity_when_boot_time_missing(self):
+        devices = self.root / 'Library/Developer/CoreSimulator/Devices'
+        def device(name, state, age_days):
+            d = devices / name
+            self.write(f'Library/Developer/CoreSimulator/Devices/{name}/device.plist',
+                       f'<?xml version="1.0"?><plist version="1.0"><dict><key>state</key><integer>{state}</integer>'
+                       f'<key>name</key><string>{name}</string></dict></plist>')
+            self.write(f'Library/Developer/CoreSimulator/Devices/{name}/data/x', 'x')
+            t = time.time() - age_days * 86400
+            for p in [d, *d.rglob('*')]:
+                os.utime(p, (t, t))
+        device('IDLE', 1, 5)
+        device('RECENT', 1, 0)
+        device('BOOTED', 3, 5)
+        self.config('THRESHOLD_GB=0\nSIMULATOR_STALE_DAYS=2\n')
+        out = self.run_cleanup('--force', '--dry-run').stdout
+        self.assertIn('Would delete simulator idle 2+ days IDLE', out)
+        self.assertNotIn('RECENT', out)
+        self.assertNotIn('BOOTED', out)
+
     def test_backup_failure_is_not_reported_as_success(self):
         self.failing_hook()
         result = self.run_cleanup('--backup-only')

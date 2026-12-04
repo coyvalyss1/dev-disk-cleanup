@@ -43,6 +43,13 @@ WORKTREE_REPOS=(
 # if the goal is still missed. 0 turns it off.
 # TARGET_FREE_GB=20
 
+# Simulators (not booted) idle this many days, judged by the last change in
+# their folder; unused runtimes (~8 GiB, re-download from Xcode Settings);
+# Xcode archives older than this many days (0 keeps every archive).
+# SIMULATOR_STALE_DAYS=30
+# SIMULATOR_RUNTIME_STALE_DAYS=60
+# XCODE_ARCHIVE_STALE_DAYS=0
+
 # Where the log goes.
 # LOG_DIR="$HOME/Library/Logs/dev-disk-cleanup"
 

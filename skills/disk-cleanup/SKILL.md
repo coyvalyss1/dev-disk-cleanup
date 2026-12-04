@@ -32,7 +32,9 @@ ENGINE="$(cd "$(dirname "$(readlink -f <path-to-this-SKILL.md>)")/../.." && pwd)
    scratchpads, idle 24h, or 12h below threshold, and not used by a running process);
    Codex releases older than the current one and the one before it; `EXTRA_CACHE_TARGETS`.
 2. **Below threshold or `--force`:** stale Xcode DerivedData (default 14 days), simulators
-   unused 30 days, superseded iOS DeviceSupport, simulator runtimes unused 60 days,
+   idle `SIMULATOR_STALE_DAYS` (30; judged by folder activity), Xcode archives older than
+   `XCODE_ARCHIVE_STALE_DAYS` (off by default), superseded iOS DeviceSupport, simulator runtimes
+   unused `SIMULATOR_RUNTIME_STALE_DAYS` (60),
    unreferenced Ollama blobs, `EXTRA_BUILD_TARGETS`, optional installers in Downloads,
    finished git worktrees in `WORKTREE_REPOS` (clean, merged or with
    `WORKTREE_INCLUDE_UNMERGED` on a branch, idle `WORKTREE_IDLE_DAYS`, not in use, only

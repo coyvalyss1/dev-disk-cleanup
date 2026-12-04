@@ -34,6 +34,9 @@ TARGET_IDLE_HOURS=2                 # agent-build idle window in the target pass
 TARGET_WORKTREE_IDLE_DAYS=2         # worktree idle window in the target pass
 LOW_SPACE_TRIGGER_GB=10             # --if-below (the frequent watcher job) runs a cleanup under this
 LOW_SPACE_COOLDOWN_MIN=30           # ...at most once per this many minutes
+SIMULATOR_STALE_DAYS=30             # delete simulators (not booted) idle this many days
+SIMULATOR_RUNTIME_STALE_DAYS=60     # delete simulator runtimes unused this many days
+XCODE_ARCHIVE_STALE_DAYS=0          # delete Xcode archives older than this; 0 keeps them all
 
 CONFIG_FILE="${DEV_DISK_CLEANUP_CONFIG:-$HOME/.config/dev-disk-cleanup/config.sh}"
 if [ -f "$CONFIG_FILE" ]; then
@@ -198,7 +201,7 @@ clean_orphaned_ollama_blobs() {
 }
 
 clean_stale_simulators() {
-  local stale_days=30
+  local stale_days=$SIMULATOR_STALE_DAYS
   local devices_dir="$HOME/Library/Developer/CoreSimulator/Devices"
   [ -d "$devices_dir" ] || return
   local now cutoff
@@ -206,26 +209,52 @@ clean_stale_simulators() {
   cutoff=$((now - stale_days * 86400))
   for device in "$devices_dir"/*; do
     [ -f "$device/device.plist" ] || continue
-    local state last_booted boot_epoch device_id size_mb
+    local state last_booted boot_epoch last_used device_id size_mb
     state=$(plutil -extract state raw -o - "$device/device.plist" 2>/dev/null || echo 0)
+    [ "$state" = "3" ] && continue   # booted: in use right now
+    # Newer Xcode no longer writes lastBootedAt, so use whichever is newer:
+    # that timestamp or the last change inside the device's own folders.
+    boot_epoch=0
     last_booted=$(plutil -extract lastBootedAt raw -o - "$device/device.plist" 2>/dev/null || true)
-    [ -n "$last_booted" ] || continue
-    # plutil emits ISO-8601 timestamps (for example 2026-03-02T17:26:58Z).
-    last_booted="${last_booted/T/ }"
-    last_booted="${last_booted/Z/+0000}"
-    boot_epoch=$(date -j -f '%Y-%m-%d %H:%M:%S %z' "$last_booted" +%s 2>/dev/null || echo "$now")
-    [ "$state" = "3" ] && continue
-    [ "$boot_epoch" -lt "$cutoff" ] || continue
+    if [ -n "$last_booted" ]; then
+      # plutil emits ISO-8601 timestamps (for example 2026-03-02T17:26:58Z).
+      last_booted="${last_booted/T/ }"
+      last_booted="${last_booted/Z/+0000}"
+      boot_epoch=$(date -j -f '%Y-%m-%d %H:%M:%S %z' "$last_booted" +%s 2>/dev/null || echo "$now")
+    fi
+    last_used=$(find "$device" -maxdepth 3 -print0 2>/dev/null | xargs -0 stat -f '%m' 2>/dev/null | sort -rn | head -1)
+    [ -n "$last_used" ] || last_used=$now
+    [ "$boot_epoch" -gt "$last_used" ] && last_used=$boot_epoch
+    [ "$last_used" -lt "$cutoff" ] || continue
     device_id=$(basename "$device")
     size_mb=$(dir_size_mb "$device")
     if $DRY_RUN; then
-      log "  [DRY RUN] Would delete stale simulator $device_id (${size_mb} MB)"
+      log "  [DRY RUN] Would delete simulator idle ${stale_days}+ days $device_id (${size_mb} MB)"
     elif xcrun simctl delete "$device_id" 2>/dev/null; then
-      log "  Deleted stale simulator $device_id: ${size_mb} MB freed"
+      log "  Deleted simulator idle ${stale_days}+ days $device_id: ${size_mb} MB freed"
     else
       log "  FAILED to delete stale simulator $device_id"
     fi
   done
+}
+
+# Xcode archives (one per TestFlight upload, ~150 MB each). App Store Connect
+# keeps the uploaded build and its symbols; local copies older than
+# XCODE_ARCHIVE_STALE_DAYS go, and emptied date folders with them.
+clean_old_xcode_archives() {
+  [ "${XCODE_ARCHIVE_STALE_DAYS:-0}" -gt 0 ] || return
+  local root="$HOME/Library/Developer/Xcode/Archives" archive day
+  [ -d "$root" ] || return
+  while IFS= read -r -d '' archive; do
+    clean_target "$archive" "Xcode archive older than ${XCODE_ARCHIVE_STALE_DAYS} days ($(basename "$archive"))"
+  done < <(find "$root" -mindepth 2 -maxdepth 2 -name '*.xcarchive' -type d -mtime +"$XCODE_ARCHIVE_STALE_DAYS" -print0 2>/dev/null)
+  if ! $DRY_RUN; then
+    for day in "$root"/*/; do
+      [ -d "$day" ] || continue
+      find "$day" -name .DS_Store -delete 2>/dev/null
+      rmdir "$day" 2>/dev/null || true
+    done
+  fi
 }
 
 # Config-supplied "path|label" entries; files and directories both work.
@@ -651,13 +680,14 @@ if $FORCE || $BELOW_THRESHOLD; then
   # Xcode ModuleCache (rebuilds on next compile)
   clean_target "$HOME/Library/Developer/Xcode/DerivedData/ModuleCache.noindex" "Xcode ModuleCache"
   clean_stale_simulators
+  clean_old_xcode_archives
   clean_superseded_device_support
 
   # Simulator runtimes are ~8 GiB each and re-download from Xcode Settings.
   if $DRY_RUN; then
-    xcrun simctl runtime delete --notUsedSinceDays 60 --dry-run 2>&1 | while IFS= read -r line; do log "  [DRY RUN] runtime: $line"; done
+    xcrun simctl runtime delete --notUsedSinceDays "$SIMULATOR_RUNTIME_STALE_DAYS" --dry-run 2>&1 | while IFS= read -r line; do log "  [DRY RUN] runtime: $line"; done
   else
-    xcrun simctl runtime delete --notUsedSinceDays 60 2>&1 | while IFS= read -r line; do log "  runtime: $line"; done
+    xcrun simctl runtime delete --notUsedSinceDays "$SIMULATOR_RUNTIME_STALE_DAYS" 2>&1 | while IFS= read -r line; do log "  runtime: $line"; done
   fi
 
   # Chat retention belongs to ARCHIVE_HOOK, which must delete only what it has
