@@ -374,6 +374,34 @@ clean_superseded_device_support() {
 # and never removes old versions. Keep the one `current` points at, the version
 # before it (rollback) and any newer staged update; skip anything a running
 # process still uses.
+# Claude Code's native installer keeps every self-update (~400 MB each) under
+# ~/.local/share/claude/versions. Keep the one ~/.local/bin/claude points to,
+# the one before it, and any version a running session still has open.
+clean_superseded_claude_versions() {
+  local versions="$HOME/.local/share/claude/versions" current version
+  local -a older
+  [ -d "$versions" ] || return
+  current=$(readlink "$HOME/.local/bin/claude" 2>/dev/null) || current=""
+  current="${current##*/}"
+  if [ -z "$current" ] || [ ! -e "$versions/$current" ]; then
+    log "  Skipping Claude Code versions: cannot read the current version"
+    return
+  fi
+  older=()
+  while IFS= read -r version; do
+    [ "$version" = "$current" ] && break
+    older+=("$version")
+  done < <(ls "$versions" | sort -V)
+  [ "${#older[@]}" -gt 1 ] || return
+  for version in "${older[@]:0:${#older[@]}-1}"; do
+    if [ -n "$(lsof -t "$versions/$version" 2>/dev/null)" ]; then
+      log "  KEEPING Claude Code $version (a running session uses it)"
+      continue
+    fi
+    clean_file "$versions/$version" "superseded Claude Code $version"
+  done
+}
+
 clean_superseded_codex_releases() {
   local pkg releases current version
   local -a older
@@ -497,6 +525,7 @@ clean_target "$HOME/Library/Application Support/Claude/GPUCache" "Claude GPU cac
 clean_target "$HOME/.codex/cache" "Codex cache"
 clean_target "$HOME/.codex/.tmp" "Codex temporary files"
 clean_superseded_codex_releases
+clean_superseded_claude_versions
 
 clean_target "$HOME/.cache/uv" "uv package cache"
 clean_target "$HOME/Library/Caches/pip" "pip cache"

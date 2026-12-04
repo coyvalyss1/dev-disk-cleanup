@@ -135,6 +135,15 @@ class CleanupTests(unittest.TestCase):
         self.assertIn('Another cleanup is running', result.stdout)
         self.assertNotIn('Disk cleanup started', result.stdout)
 
+    def test_claude_code_keeps_current_and_previous_version(self):
+        for v in ['2.1.9', '2.1.10', '2.1.11', '2.1.12']:
+            self.write(f'.local/share/claude/versions/{v}', 'x' * 4096)
+        (self.root / '.local/bin').mkdir(parents=True)
+        os.symlink(self.root / '.local/share/claude/versions/2.1.11', self.root / '.local/bin/claude')
+        self.run_cleanup()
+        left = sorted(p.name for p in (self.root / '.local/share/claude/versions').iterdir())
+        self.assertEqual(left, ['2.1.10', '2.1.11', '2.1.12'])  # previous, current, newer download
+
     def test_backup_failure_is_not_reported_as_success(self):
         self.failing_hook()
         result = self.run_cleanup('--backup-only')
