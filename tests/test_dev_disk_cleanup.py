@@ -118,6 +118,23 @@ class CleanupTests(unittest.TestCase):
         self.assertTrue(wts['dirty'].exists())                   # safety rules unchanged
         self.assertIn('Still below the 100000 GiB target', out)
 
+    def test_if_below_runs_only_under_trigger_and_respects_cooldown(self):
+        self.config('LOW_SPACE_TRIGGER_GB=0\n')
+        quiet = self.run_cleanup('--if-below')
+        self.assertEqual(quiet.returncode, 0)
+        self.assertNotIn('Disk cleanup started', quiet.stdout)       # plenty of space: silent
+        self.config('LOW_SPACE_TRIGGER_GB=100000\nLOW_SPACE_COOLDOWN_MIN=30\n')
+        first = self.run_cleanup('--if-below')
+        self.assertIn('low_space_trigger=true', first.stdout)
+        second = self.run_cleanup('--if-below')
+        self.assertNotIn('Disk cleanup started', second.stdout)      # within the cooldown
+
+    def test_concurrent_run_exits_without_cleaning(self):
+        (self.root / 'Library/Logs/dev-disk-cleanup/.lock').mkdir(parents=True)
+        result = self.run_cleanup()
+        self.assertIn('Another cleanup is running', result.stdout)
+        self.assertNotIn('Disk cleanup started', result.stdout)
+
     def test_backup_failure_is_not_reported_as_success(self):
         self.failing_hook()
         result = self.run_cleanup('--backup-only')

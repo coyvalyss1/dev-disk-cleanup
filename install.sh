@@ -12,6 +12,8 @@ CONFIG_FILE="$HOME/.config/dev-disk-cleanup/config.sh"
 LOG_DIR="$HOME/Library/Logs/dev-disk-cleanup"
 LABEL="com.dev-disk-cleanup"
 PLIST_PATH="$HOME/Library/LaunchAgents/$LABEL.plist"
+WATCH_LABEL="$LABEL.watch"
+WATCH_PLIST_PATH="$HOME/Library/LaunchAgents/$WATCH_LABEL.plist"
 FILES=(dev-disk-cleanup.sh config.example.sh skills/disk-cleanup/SKILL.md)
 
 SOURCE_DIR=""
@@ -74,18 +76,46 @@ cat > "$PLIST_PATH" <<EOF
 </plist>
 EOF
 
+# Low-space watcher: every 10 minutes one df check, silent unless free space is
+# under LOW_SPACE_TRIGGER_GB (default 10); then a full cleanup at most every 30 min.
+cat > "$WATCH_PLIST_PATH" <<WATCH_PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>$WATCH_LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$INSTALL_DIR/dev-disk-cleanup.sh</string>
+    <string>--if-below</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>600</integer>
+  <key>StandardOutPath</key>
+  <string>$LOG_DIR/launchd-watch-stdout.log</string>
+  <key>StandardErrorPath</key>
+  <string>$LOG_DIR/launchd-watch-stderr.log</string>
+</dict>
+</plist>
+WATCH_PLIST
+
 GUI="gui/$(id -u)"
 launchctl bootout "$GUI/$LABEL" 2>/dev/null || true
 launchctl bootstrap "$GUI" "$PLIST_PATH"
+launchctl bootout "$GUI/$WATCH_LABEL" 2>/dev/null || true
+launchctl bootstrap "$GUI" "$WATCH_PLIST_PATH"
 
 cat <<EOF
 
-Installed. A first run has started; after that it runs daily and at login.
+Installed. A first run has started; after that it runs daily and at login,
+  and a watcher checks every 10 minutes and cleans up whenever free space
+  drops under LOW_SPACE_TRIGGER_GB (default 10).
   Tier 1 (caches, stale agent builds) runs every time; tiers 2-3 only below
   THRESHOLD_GB free (default 50) or with --force.
 
   Preview:   $INSTALL_DIR/dev-disk-cleanup.sh --dry-run --force
   Settings:  $CONFIG_FILE
   Log:       $LOG_DIR/disk-cleanup.log
-  Disable:   launchctl bootout $GUI/$LABEL
+  Disable:   launchctl bootout $GUI/$LABEL; launchctl bootout $GUI/$WATCH_LABEL
 EOF

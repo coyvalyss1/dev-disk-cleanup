@@ -7,6 +7,7 @@
 #   ./dev-disk-cleanup.sh --force       # Clean all tiers regardless of free space
 #   ./dev-disk-cleanup.sh --dry-run     # Show what would be cleaned without deleting
 #   ./dev-disk-cleanup.sh --backup-only # Run only ARCHIVE_HOOK's backup step
+#   ./dev-disk-cleanup.sh --if-below    # Run only when free space is under LOW_SPACE_TRIGGER_GB
 #
 # Personal settings come from a sourced shell file (see config.example.sh):
 #   $DEV_DISK_CLEANUP_CONFIG, else ~/.config/dev-disk-cleanup/config.sh
@@ -31,6 +32,8 @@ WORKTREE_INCLUDE_UNMERGED=false     # also remove clean unmerged worktrees whose
 TARGET_FREE_GB=0                    # if a run ends below this, a target pass uses shorter idle windows, then notifies
 TARGET_IDLE_HOURS=2                 # agent-build idle window in the target pass
 TARGET_WORKTREE_IDLE_DAYS=2         # worktree idle window in the target pass
+LOW_SPACE_TRIGGER_GB=10             # --if-below (the frequent watcher job) runs a cleanup under this
+LOW_SPACE_COOLDOWN_MIN=30           # ...at most once per this many minutes
 
 CONFIG_FILE="${DEV_DISK_CLEANUP_CONFIG:-$HOME/.config/dev-disk-cleanup/config.sh}"
 if [ -f "$CONFIG_FILE" ]; then
@@ -42,6 +45,7 @@ LOG_FILE="$LOG_DIR/disk-cleanup.log"
 FORCE=false
 DRY_RUN=false
 BACKUP_ONLY=false
+IF_BELOW=false
 CLEANUP_FAILED=false
 
 for arg in "$@"; do
@@ -49,12 +53,38 @@ for arg in "$@"; do
     --force)   FORCE=true ;;
     --dry-run) DRY_RUN=true ;;
     --backup-only) BACKUP_ONLY=true ;;
+    --if-below) IF_BELOW=true ;;
     -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown argument: $arg" >&2; exit 64 ;;
   esac
 done
 
 mkdir -p "$LOG_DIR"
+
+# --if-below is the frequent watcher: silent unless free space is under the
+# trigger, and at most one cleanup per cooldown so a disk that stays low
+# isn't rescanned every few minutes.
+if $IF_BELOW; then
+  free_kb=$(df -k /System/Volumes/Data | awk 'NR==2 {print $4}')
+  [ "$free_kb" -lt $((LOW_SPACE_TRIGGER_GB * 1024 * 1024)) ] || exit 0
+  stamp="$LOG_DIR/.last-low-space-run"
+  if [ -f "$stamp" ] && [ -n "$(find "$stamp" -mmin -"$LOW_SPACE_COOLDOWN_MIN" 2>/dev/null)" ]; then
+    exit 0
+  fi
+  touch "$stamp"
+fi
+
+# One cleanup at a time (the daily job and the low-space watcher can overlap).
+LOCK_DIR="$LOG_DIR/.lock"
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  if [ -n "$(find "$LOCK_DIR" -maxdepth 0 -mmin +120 2>/dev/null)" ]; then
+    rmdir "$LOCK_DIR" 2>/dev/null; mkdir "$LOCK_DIR" 2>/dev/null || exit 0
+  else
+    echo "Another cleanup is running; exiting."
+    exit 0
+  fi
+fi
+trap 'rmdir "$LOCK_DIR" 2>/dev/null' EXIT
 
 log() {
   local msg="[$(date '+%Y-%m-%d %H:%M:%S')] $1"
@@ -380,7 +410,7 @@ if [ -f "$LOG_FILE" ] && [ "$(stat -f%z "$LOG_FILE" 2>/dev/null || echo 0)" -gt 
 fi
 
 log "=========================================="
-log "Disk cleanup started (force=$FORCE, dry_run=$DRY_RUN, backup_only=$BACKUP_ONLY)"
+log "Disk cleanup started (force=$FORCE, dry_run=$DRY_RUN, backup_only=$BACKUP_ONLY, low_space_trigger=$IF_BELOW)"
 
 if $BACKUP_ONLY; then
   if [ -z "$ARCHIVE_HOOK" ]; then

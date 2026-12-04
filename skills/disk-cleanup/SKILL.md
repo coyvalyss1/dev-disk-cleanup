@@ -46,6 +46,9 @@ ENGINE="$(cd "$(dirname "$(readlink -f <path-to-this-SKILL.md>)")/../.." && pwd)
 ## Schedule and logs
 
 - Log: `$LOG_DIR/disk-cleanup.log` (default `~/Library/Logs/dev-disk-cleanup/`).
+- Low-space watcher: a second job (`<label>.watch`) runs `--if-below` every 10 minutes: one
+  `df`, silent unless free space is under `LOW_SPACE_TRIGGER_GB` (default 10), then a full
+  run at most every `LOW_SPACE_COOLDOWN_MIN` (30). A lock keeps it from overlapping the daily run.
 - Scheduled job: `launchctl list | grep disk-cleanup`, then
   `launchctl print gui/$(id -u)/<label>` for `runs`, `last exit code`, and interval.
 - Confirm a run happened from the log's `Disk cleanup started` / `Free space after` lines,
