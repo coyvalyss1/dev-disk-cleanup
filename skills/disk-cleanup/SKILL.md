@@ -34,8 +34,14 @@ ENGINE="$(cd "$(dirname "$(readlink -f <path-to-this-SKILL.md>)")/../.." && pwd)
 2. **Below threshold or `--force`:** stale Xcode DerivedData (default 14 days), simulators
    unused 30 days, superseded iOS DeviceSupport, simulator runtimes unused 60 days,
    unreferenced Ollama blobs, `EXTRA_BUILD_TARGETS`, optional installers in Downloads,
-   then `ARCHIVE_HOOK prune` for chat retention.
+   finished git worktrees in `WORKTREE_REPOS` (clean, merged or with
+   `WORKTREE_INCLUDE_UNMERGED` on a branch, idle `WORKTREE_IDLE_DAYS`, not in use, only
+   rebuildable ignored files; branches kept; others listed in
+   `$LOG_DIR/worktrees-to-review.txt`), then `ARCHIVE_HOOK prune` for chat retention.
 3. **Below threshold or `--force`:** old Claude downloads.
+4. **Target pass:** if free space is still under `TARGET_FREE_GB`, agent builds idle
+   `TARGET_IDLE_HOURS` and worktrees idle `TARGET_WORKTREE_IDLE_DAYS` go (same checks); if
+   still short, a macOS notification. Never escalates to anything riskier.
 
 ## Schedule and logs
 
